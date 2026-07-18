@@ -26,11 +26,12 @@ Docker Compose (Postgres + app): see `DEPLOY.md` and `.env.example`.
 
 ## Pull requests
 
-1. Fork and create a feature branch.
+1. Fork and create a feature branch from `main` (direct pushes to `main` are blocked).
 2. Keep changes focused; match existing code style and package layout (`adapter` / `app` / `infrastructure` / `common`).
 3. Add or update tests when changing API behavior.
 4. Do not commit secrets, `.env`, kubeconfigs, or build artifacts (`target/`, `node_modules/`).
-5. Describe the motivation and test plan in the PR.
+5. Ensure CI is green: GitHub Actions runs Maven tests and the frontend Vite build on every PR.
+6. Describe the motivation and test plan in the PR (template is applied automatically).
 
 ## Reporting bugs
 
