@@ -1,0 +1,868 @@
+﻿templateKey: higress
+name: Higress 网关
+category: gateway
+description: |
+  Higress 是阿里云开源的云原生 API 网关，基于 Envoy 实现，原生兼容 Kubernetes Ingress 标准。
+  部署后集群内所有使用 ingressClassName: higress 的 Ingress 资源均由本网关路由。
+  包含两个核心组件：
+    - higress-controller：监听 K8s Ingress/Service 资源变更，动态推送路由配置给 Gateway
+    - higress-gateway：Envoy 代理，处理实际 HTTP/HTTPS 流量
+  Gateway 使用 hostNetwork 直接绑定节点 80/443 端口，访问地址：http://<节点IP>/
+  控制台通过 NodePort {{ consoleNodePort }} 对外访问（http://<节点IP>:{{ consoleNodePort }}）。
+  建议部署到独立命名空间（如 higress-system）。
+icon: /icons/higress.svg
+version: "2.2.1"
+
+metadata:
+  resourceType: Deployment
+  defaultNamespace: higress-system
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - controllerImage
+    - gatewayImage
+    - consoleNodePort
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      default: "higress-gateway"
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    controllerImage:
+      type: string
+      title: Controller 镜像
+      default: "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/higress:v2.2.1"
+      description: "Higress Controller 镜像，离线环境请提前推送到内网 Harbor"
+    gatewayImage:
+      type: string
+      title: Gateway 镜像
+      default: "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/gateway:v2.2.1"
+      description: "Higress Gateway（Envoy）镜像，离线环境请提前推送到内网 Harbor"
+    pilotImage:
+      type: string
+      title: Pilot (Discovery) 镜像
+      default: "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/pilot:v2.2.1"
+      description: "Higress Pilot Discovery 镜像，负责 xDS 配置分发和 CA 证书签发"
+    consoleImage:
+      type: string
+      title: Console 镜像
+      default: "higress-registry.cn-hangzhou.cr.aliyuncs.com/higress/console:v2.2.1"
+      description: "Higress 控制台 Web UI 镜像，离线环境请提前推送到内网 Harbor"
+    consoleNodePort:
+      type: integer
+      title: 控制台对外端口（NodePort）
+      default: 30880
+      minimum: 30000
+      maximum: 32767
+      description: "Higress 控制台 Web UI 访问端口，部署后通过 http://<节点IP>:<此端口> 访问"
+    gatewayReplicas:
+      type: integer
+      title: Gateway 副本数
+      default: 1
+      minimum: 1
+    cpuLimit:
+      type: string
+      title: Gateway CPU 限制
+      default: "1000m"
+    memoryLimit:
+      type: string
+      title: Gateway 内存限制
+      default: "2Gi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  # higress-system Namespace（console 硬编码使用此 namespace 存储配置，不参与实例删除）
+  apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: higress-system
+  ---
+  # Higress CRD: McpBridge
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata:
+    name: mcpbridges.networking.higress.io
+    labels:
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    group: networking.higress.io
+    names:
+      kind: McpBridge
+      plural: mcpbridges
+      singular: mcpbridge
+    scope: Namespaced
+    versions:
+      - name: v1
+        served: true
+        storage: true
+        schema:
+          openAPIV3Schema:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+  ---
+  # Higress CRD: Http2Rpc
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata:
+    name: http2rpcs.networking.higress.io
+    labels:
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    group: networking.higress.io
+    names:
+      kind: Http2Rpc
+      plural: http2rpcs
+      singular: http2rpc
+    scope: Namespaced
+    versions:
+      - name: v1
+        served: true
+        storage: true
+        schema:
+          openAPIV3Schema:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+  ---
+  # Higress CRD: WasmPlugin
+  apiVersion: apiextensions.k8s.io/v1
+  kind: CustomResourceDefinition
+  metadata:
+    name: wasmplugins.extensions.higress.io
+    labels:
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    group: extensions.higress.io
+    names:
+      kind: WasmPlugin
+      plural: wasmplugins
+      singular: wasmplugin
+    scope: Namespaced
+    versions:
+      - name: v1alpha1
+        served: true
+        storage: true
+        schema:
+          openAPIV3Schema:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+  ---
+  # IngressClass：声明 higress 为合法的 ingressClassName
+  apiVersion: networking.k8s.io/v1
+  kind: IngressClass
+  metadata:
+    name: higress
+    annotations:
+      ingressclass.kubernetes.io/is-default-class: "false"
+    labels:
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    controller: higress.io/higress-controller
+  ---
+  # ServiceAccount
+  apiVersion: v1
+  kind: ServiceAccount
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  ---
+  # ClusterRole：Controller 需要读写 Ingress、Service、Endpoint 等
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  metadata:
+    name: {{ instanceName }}-role
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  rules:
+    - apiGroups: [""]
+      resources: [services, endpoints, pods, nodes, namespaces, deployments]
+      verbs: [get, list, watch]
+    - apiGroups: [""]
+      resources: [services]
+      verbs: [get, watch, list, update, patch, create, delete]
+    - apiGroups: [""]
+      resources: [configmaps, secrets]
+      verbs: [get, list, watch, create, update, patch, delete]
+    - apiGroups: [""]
+      resources: [serviceaccounts]
+      verbs: [get, list, watch, create, update, patch, delete]
+    - apiGroups: [""]
+      resources: [events]
+      verbs: [create, patch]
+    - apiGroups: [extensions, networking.k8s.io]
+      resources: [ingresses]
+      verbs: [create, get, list, watch, update, delete, patch]
+    - apiGroups: [extensions, networking.k8s.io]
+      resources: [ingresses/status]
+      verbs: ["*"]
+    - apiGroups: [networking.k8s.io]
+      resources: [ingresses, ingressclasses]
+      verbs: [get, list, watch]
+    - apiGroups: [discovery.k8s.io]
+      resources: [endpointslices]
+      verbs: [get, list, watch]
+    - apiGroups: [apiextensions.k8s.io]
+      resources: [customresourcedefinitions]
+      verbs: [get, list, watch]
+    - apiGroups: [admissionregistration.k8s.io]
+      resources: [mutatingwebhookconfigurations]
+      verbs: [get, list, watch, update, patch]
+    - apiGroups: [admissionregistration.k8s.io]
+      resources: [validatingwebhookconfigurations]
+      verbs: [get, list, watch, update]
+    - apiGroups: [networking.x-k8s.io]
+      resources: ["*"]
+      verbs: [get, watch, list, update]
+    - apiGroups: [gateway.networking.k8s.io]
+      resources: ["*"]
+      verbs: [get, watch, list, create, update, delete, patch]
+    - apiGroups: [inference.networking.k8s.io]
+      resources: ["*"]
+      verbs: [get, watch, list, create, update, delete, patch]
+    - apiGroups: [inference.networking.x-k8s.io]
+      resources: ["*"]
+      verbs: [get, watch, list, create, update, delete, patch]
+    - apiGroups: [authentication.k8s.io]
+      resources: [tokenreviews]
+      verbs: [create]
+    - apiGroups: [authorization.k8s.io]
+      resources: [subjectaccessreviews]
+      verbs: [create]
+    - apiGroups: [certificates.k8s.io]
+      resources: [certificatesigningrequests, certificatesigningrequests/approval, certificatesigningrequests/status]
+      verbs: [update, create, get, delete, watch]
+    - apiGroups: [certificates.k8s.io]
+      resources: [signers]
+      resourceNames: [kubernetes.io/legacy-unknown]
+      verbs: [approve]
+    - apiGroups: [coordination.k8s.io]
+      resources: [leases]
+      verbs: [get, list, watch, create, update, patch]
+    - apiGroups: [apps]
+      resources: [deployments]
+      verbs: [get, watch, list, update, patch, create, delete]
+    - apiGroups: [config.istio.io, security.istio.io, networking.istio.io, authentication.istio.io, rbac.istio.io, telemetry.istio.io, extensions.istio.io]
+      resources: ["*"]
+      verbs: [get, watch, list]
+    - apiGroups: [networking.higress.io]
+      resources: ["*"]
+      verbs: [get, list, watch, create, update, patch, delete]
+    - apiGroups: [extensions.higress.io]
+      resources: ["*"]
+      verbs: [get, list, watch, create, update, patch, delete]
+    - apiGroups: [higress.io]
+      resources: ["*"]
+      verbs: [get, list, watch, create, update, patch, delete]
+  ---
+  # ClusterRoleBinding
+  apiVersion: rbac.authorization.k8s.io/v1
+  kind: ClusterRoleBinding
+  metadata:
+    name: {{ instanceName }}-role-binding
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  roleRef:
+    apiGroup: rbac.authorization.k8s.io
+    kind: ClusterRole
+    name: {{ instanceName }}-role
+  subjects:
+    - kind: ServiceAccount
+      name: {{ instanceName }}
+      namespace: {{ namespace }}
+  ---
+  # Higress Controller Deployment
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}-controller
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}-controller
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}-controller
+          managed-by: ai-station
+      spec:
+        serviceAccountName: {{ instanceName }}
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        volumes:
+          - name: mesh-config
+            configMap:
+              name: {{ instanceName }}-config
+          - name: log
+            emptyDir: {}
+          - name: local-certs
+            emptyDir:
+              medium: Memory
+          - name: cacerts
+            secret:
+              secretName: cacerts
+              optional: true
+          - name: istio-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    audience: istio-ca
+                    expirationSeconds: 43200
+                    path: istio-token
+        containers:
+          - name: higress-controller
+            image: {{ controllerImage }}
+            args:
+              - serve
+              - --gatewaySelectorKey=higress
+              - --gatewaySelectorValue={{ namespace }}-{{ instanceName }}
+              - --gatewayHttpPort=80
+              - --gatewayHttpsPort=443
+              - --ingressClass=higress
+              - --enableStatus=true
+            env:
+              - name: POD_NAME
+                valueFrom:
+                  fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.name
+              - name: POD_NAMESPACE
+                valueFrom:
+                  fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.namespace
+              - name: SERVICE_ACCOUNT
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.serviceAccountName
+              - name: DOMAIN_SUFFIX
+                value: "cluster.local"
+              - name: GATEWAY_NAME
+                value: "{{ instanceName }}"
+            ports:
+              - name: http
+                containerPort: 8888
+                protocol: TCP
+              - name: grpc
+                containerPort: 15051
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 1Gi
+            readinessProbe:
+              httpGet:
+                path: /ready
+                port: 8888
+              initialDelaySeconds: 1
+              periodSeconds: 3
+              timeoutSeconds: 5
+            volumeMounts:
+              - name: log
+                mountPath: /var/log
+          - name: discovery
+            image: {{ pilotImage }}
+            args:
+              - "discovery"
+              - --monitoringAddr=:15014
+              - --domain
+              - cluster.local
+              - --keepaliveMaxServerConnectionAge
+              - "30m"
+            ports:
+              - containerPort: 8080
+                protocol: TCP
+              - containerPort: 15010
+                protocol: TCP
+              - containerPort: 15017
+                protocol: TCP
+            env:
+              - name: HIGRESS_CONTROLLER_SVC
+                value: "127.0.0.1"
+              - name: HIGRESS_CONTROLLER_PORT
+                value: "15051"
+              - name: REVISION
+                value: "default"
+              - name: JWT_POLICY
+                value: "third-party-jwt"
+              - name: PILOT_CERT_PROVIDER
+                value: "istiod"
+              - name: POD_NAME
+                valueFrom:
+                  fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.name
+              - name: POD_NAMESPACE
+                valueFrom:
+                  fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.namespace
+              - name: SERVICE_ACCOUNT
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.serviceAccountName
+              - name: HIGRESS_SYSTEM_NS
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.namespace
+              - name: CUSTOM_CA_CERT_NAME
+                value: "higress-ca-root-cert"
+              - name: CLUSTER_ID
+                value: "Kubernetes"
+              - name: ENABLE_PUSH_ALL_MCP_CLUSTERS
+                value: "true"
+              - name: PILOT_ENABLE_LDS_CACHE
+                value: "false"
+              - name: PILOT_ENABLE_QUIC_LISTENERS
+                value: "true"
+              - name: VALIDATION_WEBHOOK_CONFIG_NAME
+                value: ""
+              - name: ISTIO_DUAL_STACK
+                value: "false"
+              - name: PILOT_ENABLE_HEADLESS_SERVICE_POD_LISTENERS
+                value: "false"
+              - name: PILOT_ENABLE_ALPN_FILTER
+                value: "false"
+              - name: ENABLE_OPTIMIZED_CONFIG_REBUILD
+                value: "false"
+              - name: PILOT_ENABLE_K8S_SELECT_WORKLOAD_ENTRIES
+                value: "false"
+              - name: DEFAULT_UPSTREAM_CONCURRENCY_THRESHOLD
+                value: "10000"
+              - name: ISTIO_GPRC_MAXRECVMSGSIZE
+                value: "104857600"
+              - name: ENBALE_SCOPED_RDS
+                value: "true"
+              - name: ISTIO_DELTA_XDS
+                value: "true"
+              - name: ON_DEMAND_RDS
+                value: "false"
+              - name: HOST_RDS_MERGE_SUBSET
+                value: "false"
+              - name: PILOT_FILTER_GATEWAY_CLUSTER_CONFIG
+                value: "true"
+              - name: PILOT_ENABLE_GATEWAY_API
+                value: "false"
+              - name: PILOT_ENABLE_ALPHA_GATEWAY_API
+                value: "false"
+              - name: PILOT_ENABLE_GATEWAY_API_STATUS
+                value: "false"
+              - name: PILOT_ENABLE_GATEWAY_API_DEPLOYMENT_CONTROLLER
+                value: "false"
+              - name: INJECT_ENABLED
+                value: "false"
+              - name: PILOT_ENABLE_PROTOCOL_SNIFFING_FOR_OUTBOUND
+                value: "true"
+              - name: PILOT_ENABLE_PROTOCOL_SNIFFING_FOR_INBOUND
+                value: "true"
+              - name: PRIORITIZED_LEADER_ELECTION
+                value: "false"
+              - name: ISTIOD_ADDR
+                value: "istiod.{{ namespace }}.svc:15012"
+              - name: PILOT_ENABLE_ANALYSIS
+                value: "false"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 1Gi
+            readinessProbe:
+              httpGet:
+                path: /ready
+                port: 8080
+              initialDelaySeconds: 1
+              periodSeconds: 3
+              timeoutSeconds: 5
+            volumeMounts:
+              - name: mesh-config
+                mountPath: /etc/istio/config
+              - name: istio-token
+                mountPath: /var/run/secrets/tokens
+                readOnly: true
+              - name: local-certs
+                mountPath: /var/run/secrets/istio-dns
+              - name: cacerts
+                mountPath: /etc/cacerts
+                readOnly: true
+  ---
+  # Controller Service（集群内部）
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-controller
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}-controller
+    ports:
+      - name: http
+        port: 8888
+        targetPort: 8888
+      - name: grpc
+        port: 15051
+        targetPort: 15051
+      - name: xds
+        port: 15010
+        targetPort: 15010
+      - name: xds-tls
+        port: 15012
+        targetPort: 15012
+      - name: monitoring
+        port: 15014
+        targetPort: 15014
+  ---
+  # Mesh ConfigMap：为 Gateway 提供 XDS 地址和认证配置
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: {{ instanceName }}-config
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  data:
+    higress: |-
+      {}
+    meshNetworks: |-
+      networks: {}
+    mesh: |-
+      trustDomain: cluster.local
+      accessLogFile: "/dev/stdout"
+      enableAutoMtls: false
+      ingressControllerMode: "OFF"
+      dnsRefreshRate: 200s
+      enablePrometheusMerge: false
+      protocolDetectionTimeout: 100ms
+      rootNamespace: {{ namespace }}
+      configSources:
+        - address: "xds://127.0.0.1:15051"
+      defaultConfig:
+        discoveryAddress: {{ instanceName }}-controller.{{ namespace }}.svc:15010
+        proxyAdminPort: 15000
+        statusPort: 15020
+        controlPlaneAuthPolicy: NONE
+  ---
+  # Higress Gateway Deployment（Envoy 代理，主工作负载，名称与实例名一致供状态同步使用）
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ gatewayReplicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          higress: {{ namespace }}-{{ instanceName }}
+          managed-by: ai-station
+      spec:
+        hostNetwork: true
+        dnsPolicy: ClusterFirstWithHostNet
+        serviceAccountName: {{ instanceName }}
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        volumes:
+          - name: mesh-config
+            configMap:
+              name: {{ instanceName }}-config
+          - name: istio-certs
+            emptyDir: {}
+          - name: istio-data
+            emptyDir: {}
+          - name: proxy-socket
+            emptyDir: {}
+          - name: podinfo
+            downwardAPI:
+              defaultMode: 420
+              items:
+                - fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.labels
+                  path: labels
+                - fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.annotations
+                  path: annotations
+          - name: istio-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    audience: istio-ca
+                    expirationSeconds: 3600
+                    path: istio-token
+        containers:
+          - name: higress-gateway
+            image: {{ gatewayImage }}
+            args:
+              - proxy
+              - router
+              - --domain
+              - $(POD_NAMESPACE).svc.cluster.local
+              - --proxyLogLevel=warning
+              - --proxyComponentLogLevel=misc:error
+              - --log_output_level=default:info
+              - --serviceCluster=higress-gateway
+            volumeMounts:
+              - name: mesh-config
+                mountPath: /etc/istio/config
+              - name: istio-certs
+                mountPath: /var/run/secrets/istio
+              - name: istio-data
+                mountPath: /var/lib/istio/data
+              - name: proxy-socket
+                mountPath: /etc/istio/proxy
+              - name: podinfo
+                mountPath: /etc/istio/pod
+              - name: istio-token
+                mountPath: /var/run/secrets/tokens
+                readOnly: true
+            ports:
+              - name: http
+                containerPort: 80
+                protocol: TCP
+              - name: https
+                containerPort: 443
+                protocol: TCP
+              - name: health
+                containerPort: 15021
+                protocol: TCP
+            env:
+              - name: JWT_POLICY
+                value: "third-party-jwt"
+              - name: PROXY_XDS_VIA_AGENT
+                value: "true"
+              - name: ENABLE_INGRESS_GATEWAY_SDS
+                value: "false"
+              - name: ISTIO_META_HTTP10
+                value: "1"
+              - name: ISTIO_META_CLUSTER_ID
+                value: "Kubernetes"
+              - name: INSTANCE_NAME
+                value: "higress-gateway"
+              - name: NODE_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.nodeName
+              - name: POD_NAMESPACE
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.namespace
+              - name: POD_NAME
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.name
+              - name: INSTANCE_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
+              - name: HOST_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.hostIP
+              - name: SERVICE_ACCOUNT
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.serviceAccountName
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            readinessProbe:
+              httpGet:
+                path: /healthz/ready
+                port: 15021
+                scheme: HTTP
+              initialDelaySeconds: 20
+              periodSeconds: 10
+              failureThreshold: 6
+            livenessProbe:
+              httpGet:
+                path: /healthz/ready
+                port: 15021
+                scheme: HTTP
+              initialDelaySeconds: 30
+              periodSeconds: 20
+              failureThreshold: 5
+  ---
+  # Gateway Service（集群内部，外部流量通过 hostNetwork 直接到达节点 80/443）
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 80
+        targetPort: 80
+        protocol: TCP
+      - name: https
+        port: 443
+        targetPort: 443
+        protocol: TCP
+  ---
+  # Higress Console Deployment（Web 控制台）
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}-console
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}-console
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}-console
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}-console
+          managed-by: ai-station
+      spec:
+        serviceAccountName: {{ instanceName }}
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        volumes:
+          - name: access-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    audience: istio-ca
+                    expirationSeconds: 3600
+                    path: token
+        containers:
+          - name: higress-console
+            image: {{ consoleImage }}
+            ports:
+              - name: http
+                containerPort: 8080
+                protocol: TCP
+            volumeMounts:
+              - name: access-token
+                mountPath: /var/run/secrets/access-token
+                readOnly: true
+            env:
+              - name: HIGRESS_CONSOLE_NS
+                valueFrom:
+                  fieldRef:
+                    fieldPath: metadata.namespace
+              - name: HIGRESS_CONSOLE_CONTROLLER_SERVICE_NAME
+                value: "{{ instanceName }}-controller"
+              - name: HIGRESS_CONSOLE_CONTROLLER_JWT_POLICY
+                value: "third-party-jwt"
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                cpu: 200m
+                memory: 256Mi
+            readinessProbe:
+              tcpSocket:
+                port: 8080
+              initialDelaySeconds: 10
+              periodSeconds: 10
+  ---
+  # Higress Console Service（NodePort 对外暴露控制台）
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-console
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}-console
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}-console
+    ports:
+      - name: http
+        port: 8080
+        targetPort: 8080
+        nodePort: {{ consoleNodePort }}
+        protocol: TCP

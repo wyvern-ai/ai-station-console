@@ -1,0 +1,24 @@
+# ============================================================
+# 测试环境专用配置
+#
+# Mapper 扫描见 MybatisMapperConfiguration（@ConditionalOnBean(DataSource)），
+# @WebMvcTest 无 DataSource 时不会注册 Mapper。
+#
+# 排除 Redis：classpath 存在即可能触发，项目未启用 Redis。
+# ============================================================
+
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+# 关闭鉴权，@WebMvcTest 中请求无需携带 X-User-Id 头
+security:
+  auth-enabled: false
+  dev-user-id: test-user
+  dev-user-name: Test
+
+# K8s 测试命名空间（通过 @MockBean KubernetesClient 替代真实集群）
+k8s:
+  namespace: test-ns

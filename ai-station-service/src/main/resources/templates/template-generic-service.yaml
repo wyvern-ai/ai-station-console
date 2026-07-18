@@ -1,0 +1,145 @@
+﻿templateKey: generic-service
+name: 通用服务部署
+category: app-service
+description: |
+  通用 Kubernetes Deployment + Service + Ingress 模板，适用于任意业务服务。
+  应用容器默认监听 8000 端口；Service 以 ClusterIP 方式在集群内暴露 3000 端口；
+  Ingress（Higress）将 /{{ instanceName }} 路径路由到该 Service。
+  集群内直接访问：http://{{ instanceName }}.{{ namespace }}.svc.cluster.local:3000
+  经网关访问：http://<网关地址>/{{ instanceName }}/
+  如需修改端口或改用 NodePort，请在"预览确认"步骤编辑 YAML。
+icon: /icons/service.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      description: 小写字母开头，只含字母数字与连字符，最长 50 位
+      default: "demo-service"
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 容器镜像
+      description: "示例: registry.example.com/myapp:v1.0.0"
+    replicas:
+      type: integer
+      title: 副本数
+      default: 1
+      minimum: 1
+      maximum: 20
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "500m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "512Mi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ replicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: app
+            image: {{ image }}
+            ports:
+              - name: http
+                containerPort: 8000
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 100m
+                memory: 128Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 3000
+        targetPort: 8000
+        protocol: TCP
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: {{ instanceName }}-ingress
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+    annotations:
+      nginx.ingress.kubernetes.io/use-regex: "true"
+      nginx.ingress.kubernetes.io/rewrite-target: /$2
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  spec:
+    ingressClassName: higress
+    rules:
+      - http:
+          paths:
+            - path: /{{ instanceName }}(/|$)(.*)
+              pathType: ImplementationSpecific
+              backend:
+                service:
+                  name: {{ instanceName }}
+                  port:
+                    number: 3000

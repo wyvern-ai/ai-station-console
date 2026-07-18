@@ -1,0 +1,227 @@
+﻿templateKey: gitlab
+name: GitLab CE（代码仓库）
+category: middleware
+description: |
+  使用 **gitlab/gitlab-ce** Omnibus 镜像部署为 StatefulSet，数据持久化到 PVC：/var/opt/gitlab。
+  **注意**：GitLab 启动很慢，资源消耗大，推荐 **4C8G** 以上，生产建议用 limits 调大或使用 Helm/GitLab Operator。
+  **访问**：HTTP NodePort {{ httpNodePort }}、SSH Git NodePort {{ sshNodePort }}；请将 **externalUrl** 设为 NodePort 对应的实际地址，如 http://节点IP:{{ httpNodePort }}。
+  初始 root 密码由变量 rootPassword 设置，Root 密码首次启动后也可通过管理员页面重置。
+icon: /icons/gitlab.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: StatefulSet
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - storageSize
+    - externalUrl
+    - rootPassword
+    - httpNodePort
+    - sshNodePort
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: GitLab CE 镜像
+      default: gitlab/gitlab-ce:17.4.0-ce.0
+    storageSize:
+      type: string
+      title: 持久化存储大小（数据+配置）
+      default: 50Gi
+    externalUrl:
+      type: string
+      title: 外部访问 URL（必填）
+      description: 填写节点实际可访问的地址，例如 http://192.168.1.10:30880
+      default: "http://127.0.0.1:30880"
+    rootPassword:
+      type: string
+      title: 初始 root 密码
+      description: 首次启动自动配置密码
+      default: "ChangeMe_GitLab!"
+    httpNodePort:
+      type: integer
+      title: Web HTTP（NodePort）
+      default: 30880
+      minimum: 30000
+      maximum: 32767
+    sshNodePort:
+      type: integer
+      title: Git SSH（NodePort，用于 git clone ssh://）
+      default: 30022
+      minimum: 30000
+      maximum: 32767
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "4000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "8Gi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    clusterIP: None
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 80
+        targetPort: 80
+      - name: ssh
+        port: 22
+        targetPort: 22
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-web
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 80
+        targetPort: 80
+        nodePort: {{ httpNodePort }}
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-ssh
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: ssh
+        port: 22
+        targetPort: 22
+        nodePort: {{ sshNodePort }}
+  ---
+  apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    serviceName: {{ instanceName }}
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: gitlab
+            image: {{ image }}
+            env:
+              - name: GITLAB_ROOT_PASSWORD
+                value: "{{ rootPassword }}"
+              - name: GITLAB_OMNIBUS_CONFIG
+                value: |
+                  external_url "{{ externalUrl }}"
+                  gitlab_rails['gitlab_shell_ssh_port'] = {{ sshNodePort }}
+            ports:
+              - name: http
+                containerPort: 80
+              - name: ssh
+                containerPort: 22
+            resources:
+              requests:
+                cpu: 500m
+                memory: 2Gi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            volumeMounts:
+              - name: data
+                mountPath: /var/opt/gitlab
+              - name: shm
+                mountPath: /dev/shm
+            readinessProbe:
+              httpGet:
+                path: /users/sign_in
+                port: 80
+                scheme: HTTP
+              initialDelaySeconds: 120
+              periodSeconds: 15
+              failureThreshold: 60
+            livenessProbe:
+              httpGet:
+                path: /users/sign_in
+                port: 80
+                scheme: HTTP
+              initialDelaySeconds: 300
+              periodSeconds: 30
+              failureThreshold: 6
+        volumes:
+          - name: shm
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Gi
+    volumeClaimTemplates:
+      - metadata:
+          name: data
+          labels:
+            app: {{ instanceName }}
+            managed-by: ai-station
+            instance: {{ instanceName }}
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: {{ storageSize }}

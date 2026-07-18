@@ -1,0 +1,170 @@
+﻿templateKey: harbor
+name: Harbor 镜像仓库（OCI 注册表）
+category: middleware
+description: |
+  使用 Docker **registry:2** 提供 OCI/Distribution v2 兼容的镜像仓库，支持 docker push/pull、Kaniko 与 Harbor 兼容客户端推送。
+  **注意**：此为轻量版，仅一个 StatefulSet + PVC；不含 Harbor 完整功能（扫描、RBAC 等），完整版请使用 Harbor 官方 Helm（goharbor/harbor）。
+  推送/拉取地址：NodePort {{ registryNodePort }}；HTTPS/Token 鉴权等高级功能需配置 Ingress + TLS 另行处理。
+  集群内地址：{{ instanceName }}.{{ namespace }}.svc.cluster.local:5000
+icon: /icons/harbor.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: StatefulSet
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - storageSize
+    - registryNodePort
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: Registry 镜像
+      default: registry:2.8.3
+    storageSize:
+      type: string
+      title: 镜像存储大小
+      default: 50Gi
+    registryNodePort:
+      type: integer
+      title: 镜像仓库端口（NodePort，docker push 用）
+      default: 30500
+      minimum: 30000
+      maximum: 32767
+      description: 请选择空闲 NodePort 端口。
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "1000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "1Gi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    clusterIP: None
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: registry
+        port: 5000
+        targetPort: 5000
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-ext
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: registry
+        port: 5000
+        targetPort: 5000
+        nodePort: {{ registryNodePort }}
+  ---
+  apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    serviceName: {{ instanceName }}
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: registry
+            image: {{ image }}
+            ports:
+              - name: registry
+                containerPort: 5000
+            env:
+              - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+                value: /var/lib/registry
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            volumeMounts:
+              - name: data
+                mountPath: /var/lib/registry
+            readinessProbe:
+              httpGet:
+                path: /v2/
+                port: 5000
+              initialDelaySeconds: 5
+              periodSeconds: 10
+            livenessProbe:
+              httpGet:
+                path: /v2/
+                port: 5000
+              initialDelaySeconds: 15
+              periodSeconds: 20
+    volumeClaimTemplates:
+      - metadata:
+          name: data
+          labels:
+            app: {{ instanceName }}
+            managed-by: ai-station
+            instance: {{ instanceName }}
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: {{ storageSize }}

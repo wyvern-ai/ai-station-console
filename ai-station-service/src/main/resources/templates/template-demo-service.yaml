@@ -1,0 +1,261 @@
+templateKey: demo-service
+name: Demo 业务服务
+category: app-service
+templateType: business
+description: |
+  Task 任务管理 REST API，依赖 PostgreSQL 数据库，可选接入 Redis 缓存与 RustFS 对象存储。
+  服务容器监听 8000 端口；Service 以 ClusterIP 方式在集群内暴露 8000 端口；
+  Ingress（Higress）将 /{{ instanceName }} 路径路由到该 Service。
+  数据库连接信息直接引用 PostgreSQL 部署时自动创建的 {{ pgInstanceName }}-credentials Secret，无需重复填写。
+  多个服务可共享同一 PostgreSQL 实例，通过各自独立的数据库名（pgDatabase，默认与实例名一致）隔离数据；数据库在首次部署时由 Init Container 自动创建（已存在则跳过）。
+  若配置了 RustFS，对应 Bucket 同样由 Init Container 自动创建（已存在则跳过）。
+  若填写 redisInstanceName，将以 REDIS_ 前缀注入 Redis 凭据（REDIS_host / REDIS_port / REDIS_password）。
+  若填写 rustfsInstanceName，将以 RUSTFS_ 前缀注入对象存储凭据（RUSTFS_endpoint / RUSTFS_accessKey / RUSTFS_secretKey / RUSTFS_bucket）。
+  首次启动会自动通过 Flyway 创建 tasks 表，无需手动建表。
+  经网关访问：http://<网关地址>/{{ instanceName }}/api/v1/tasks
+icon: /icons/service.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - pgInstanceName
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      description: 小写字母开头，只含字母数字与连字符，最长 50 位
+      default: "demo-service"
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 容器镜像
+      description: "构建完成后从镜像仓库复制 tag，例如：registry.example.com:30500/demo/demo-service:20260414-abc123"
+    pgInstanceName:
+      type: string
+      title: PostgreSQL 实例名
+      description: "填写已部署的 PostgreSQL 实例名，将直接引用其自动创建的 <实例名>-credentials Secret"
+      default: "postgresql"
+    pgDatabase:
+      type: string
+      title: 数据库名（可选）
+      description: "该服务在 PostgreSQL 中使用的数据库名，留空则默认与实例名一致。多个服务共享同一 PostgreSQL 时，每个服务应使用独立的数据库。"
+    replicas:
+      type: integer
+      title: 副本数
+      default: 1
+      minimum: 1
+      maximum: 10
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      description: "例如：500m = 0.5核，1000m = 1核"
+      default: "500m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      description: "例如：512Mi、1Gi"
+      default: "512Mi"
+    redisInstanceName:
+      type: string
+      title: Redis 实例名（可选）
+      description: "填写已部署的 Redis 实例名，将以 REDIS_ 前缀注入其 <实例名>-credentials Secret"
+    rustfsInstanceName:
+      type: string
+      title: RustFS 实例名（可选）
+      description: "填写已部署的 RustFS 实例名，将以 RUSTFS_ 前缀注入其 <实例名>-credentials Secret"
+    rustfsBucket:
+      type: string
+      title: RustFS Bucket 名（可选）
+      description: "该服务使用的 Bucket 名，留空则默认与实例名一致。多个服务共享同一 RustFS 时，每个服务应使用独立的 Bucket。"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ replicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+          instance: {{ instanceName }}
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        initContainers:
+          - name: init-pg-database
+            image: postgres:16-alpine
+            command:
+              - sh
+              - -c
+              - |
+                until pg_isready -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME"; do
+                  echo "Waiting for PostgreSQL..."; sleep 3;
+                done
+                psql "postgresql://$PG_USERNAME:$PG_PASSWORD@$PG_HOST:$PG_PORT/postgres" \
+                  -tc "SELECT 1 FROM pg_database WHERE datname='$PG_DATABASE'" | grep -q 1 \
+                  && echo "Database $PG_DATABASE already exists." \
+                  || psql "postgresql://$PG_USERNAME:$PG_PASSWORD@$PG_HOST:$PG_PORT/postgres" \
+                  -c "CREATE DATABASE \"$PG_DATABASE\"" \
+                  && echo "Database $PG_DATABASE created."
+            envFrom:
+              - secretRef:
+                  name: {{ pgInstanceName }}-credentials
+                prefix: PG_
+            env:
+              - name: PG_DATABASE
+                value: "{{#if pgDatabase}}{{ pgDatabase }}{{else}}{{ instanceName }}{{/if}}"
+          {{#if rustfsInstanceName}}
+          - name: init-rustfs-bucket
+            image: amazon/aws-cli:latest
+            command:
+              - sh
+              - -c
+              - |
+                until aws s3 ls --endpoint-url "$RUSTFS_ENDPOINT" > /dev/null 2>&1; do
+                  echo "Waiting for RustFS..."; sleep 3;
+                done
+                aws s3api head-bucket --bucket "$RUSTFS_BUCKET" --endpoint-url "$RUSTFS_ENDPOINT" > /dev/null 2>&1 \
+                  && echo "Bucket $RUSTFS_BUCKET already exists." \
+                  || (aws s3 mb "s3://$RUSTFS_BUCKET" --endpoint-url "$RUSTFS_ENDPOINT" \
+                  && echo "Bucket $RUSTFS_BUCKET created.")
+            envFrom:
+              - secretRef:
+                  name: {{ rustfsInstanceName }}-credentials
+                prefix: RUSTFS_
+            env:
+              - name: RUSTFS_BUCKET
+                value: "{{#if rustfsBucket}}{{ rustfsBucket }}{{else}}{{ instanceName }}{{/if}}"
+              - name: AWS_ACCESS_KEY_ID
+                value: "$(RUSTFS_ACCESS_KEY)"
+              - name: AWS_SECRET_ACCESS_KEY
+                value: "$(RUSTFS_SECRET_KEY)"
+              - name: AWS_DEFAULT_REGION
+                value: "us-east-1"
+          {{/if}}
+        containers:
+          - name: app
+            image: {{ image }}
+            ports:
+              - name: http
+                containerPort: 8000
+                protocol: TCP
+            envFrom:
+              - secretRef:
+                  name: {{ pgInstanceName }}-credentials
+                prefix: PG_
+              {{#if redisInstanceName}}
+              - secretRef:
+                  name: {{ redisInstanceName }}-credentials
+                prefix: REDIS_
+              {{/if}}
+              {{#if rustfsInstanceName}}
+              - secretRef:
+                  name: {{ rustfsInstanceName }}-credentials
+                prefix: RUSTFS_
+              {{/if}}
+            env:
+              - name: PG_DATABASE
+                value: "{{#if pgDatabase}}{{ pgDatabase }}{{else}}{{ instanceName }}{{/if}}"
+              {{#if rustfsInstanceName}}
+              - name: RUSTFS_BUCKET
+                value: "{{#if rustfsBucket}}{{ rustfsBucket }}{{else}}{{ instanceName }}{{/if}}"
+              {{/if}}
+            readinessProbe:
+              httpGet:
+                path: /actuator/health
+                port: 8000
+              initialDelaySeconds: 20
+              periodSeconds: 10
+              failureThreshold: 6
+            livenessProbe:
+              httpGet:
+                path: /actuator/health
+                port: 8000
+              initialDelaySeconds: 30
+              periodSeconds: 20
+              failureThreshold: 5
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 8000
+        targetPort: 8000
+        protocol: TCP
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: {{ instanceName }}-ingress
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+    annotations:
+      nginx.ingress.kubernetes.io/use-regex: "true"
+      nginx.ingress.kubernetes.io/rewrite-target: /$2
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  spec:
+    ingressClassName: higress
+    rules:
+      - http:
+          paths:
+            - path: /{{ instanceName }}(/|$)(.*)
+              pathType: ImplementationSpecific
+              backend:
+                service:
+                  name: {{ instanceName }}
+                  port:
+                    number: 8000

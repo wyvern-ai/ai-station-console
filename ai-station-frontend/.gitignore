@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.node/
+*.local
+.env
+.env.local
+.env.*.local
+!.env.example
+src/auto-imports.d.ts
+src/components.d.ts

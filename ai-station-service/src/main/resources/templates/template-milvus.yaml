@@ -1,0 +1,165 @@
+﻿templateKey: milvus
+name: Milvus 向量数据库
+category: middleware
+description: |
+  Milvus 开源向量数据库，以 Standalone 模式部署。
+  内嵌 etcd，无需外部依赖，存储使用本地文件系统（无需 MinIO）。
+  适用于 AI 语义检索、向量相似度搜索等场景。
+  部署时会自动创建一个 Secret（{{ instanceName }}-credentials），包含：
+    GRPC_ENDPOINT: {{ instanceName }}.{{ namespace }}.svc.cluster.local:19530
+    HTTP_ENDPOINT: http://{{ instanceName }}.{{ namespace }}.svc.cluster.local:9091
+icon: /icons/milvus.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - storageSize
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 镜像
+      default: milvusdb/milvus:v2.4.6
+    storageSize:
+      type: string
+      title: 存储大小
+      default: 20Gi
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "2000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "4Gi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: {{ instanceName }}-credentials
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  stringData:
+    GRPC_ENDPOINT: "{{ instanceName }}.{{ namespace }}.svc.cluster.local:19530"
+    HTTP_ENDPOINT: "http://{{ instanceName }}.{{ namespace }}.svc.cluster.local:9091"
+  ---
+  apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: {{ instanceName }}-data
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    accessModes: ["ReadWriteOnce"]
+    resources:
+      requests:
+        storage: {{ storageSize }}
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: grpc
+        port: 19530
+        targetPort: 19530
+      - name: http
+        port: 9091
+        targetPort: 9091
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: milvus
+            image: {{ image }}
+            args:
+              - milvus
+              - run
+              - standalone
+            ports:
+              - name: grpc
+                containerPort: 19530
+              - name: http
+                containerPort: 9091
+            env:
+              - name: ETCD_USE_EMBED
+                value: "true"
+              - name: ETCD_DATA_DIR
+                value: /var/lib/milvus/etcd
+              - name: COMMON_STORAGETYPE
+                value: local
+            resources:
+              requests:
+                cpu: 500m
+                memory: 1Gi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            volumeMounts:
+              - name: data
+                mountPath: /var/lib/milvus
+        volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: {{ instanceName }}-data

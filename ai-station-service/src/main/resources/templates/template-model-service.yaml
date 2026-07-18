@@ -1,0 +1,182 @@
+﻿templateKey: model-service
+name: 模型服务
+category: app-service
+description: |
+  专用于 AI 推理服务的部署模板，支持 GPU 分配，兼容 TorchServe、Triton、vLLM、Ollama 等框架。
+  支持 GPU 资源调度（nvidia.com/gpu），模型文件持久化存储在 /models 下。
+  应用容器默认监听 8000 端口（Triton 为 8000，vLLM 为 8000，Ollama 为 11434，请在预览步骤按需修改）。
+  Service 以 ClusterIP 方式在集群内暴露 3000 端口，供其他服务调用：
+  http://{{ instanceName }}.{{ namespace }}.svc.cluster.local:3000
+  Ingress（Higress）将 /{{ instanceName }} 路径路由到该 Service，可直接通过网关调用推理接口。
+  如需修改端口（Triton=8000，vLLM=8000，Ollama=11434），请在预览步骤编辑 YAML。
+icon: /icons/model.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - gpuCount
+    - modelStorageSize
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      description: 小写字母开头，只含字母数字与连字符
+      default: "demo-model"
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 推理框架镜像
+      description: "示例: nvcr.io/nvidia/tritonserver:24.04-py3 / vllm/vllm-openai:latest"
+    replicas:
+      type: integer
+      title: 副本数
+      default: 1
+      minimum: 1
+      maximum: 10
+    gpuCount:
+      type: integer
+      title: GPU 数量（每个 Pod）
+      default: 1
+      minimum: 1
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "4000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "8Gi"
+    modelStorageSize:
+      type: string
+      title: 模型存储大小
+      default: 20Gi
+      description: 申请 PVC 挂载到 /models，根据模型文件大小按需填写
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+      description: 指定部署到含 GPU 的节点
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: {{ instanceName }}-models
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    accessModes: ["ReadWriteOnce"]
+    resources:
+      requests:
+        storage: {{ modelStorageSize }}
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ replicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: model-server
+            image: {{ image }}
+            ports:
+              - name: http
+                containerPort: 8000
+                protocol: TCP
+            resources:
+              requests:
+                cpu: 500m
+                memory: 1Gi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+                nvidia.com/gpu: {{ gpuCount }}
+            volumeMounts:
+              - name: models
+                mountPath: /models
+        volumes:
+          - name: models
+            persistentVolumeClaim:
+              claimName: {{ instanceName }}-models
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 3000
+        targetPort: 8000
+        protocol: TCP
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: {{ instanceName }}-ingress
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+    annotations:
+      nginx.ingress.kubernetes.io/use-regex: "true"
+      nginx.ingress.kubernetes.io/rewrite-target: /$2
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  spec:
+    ingressClassName: higress
+    rules:
+      - http:
+          paths:
+            - path: /{{ instanceName }}(/|$)(.*)
+              pathType: ImplementationSpecific
+              backend:
+                service:
+                  name: {{ instanceName }}
+                  port:
+                    number: 3000

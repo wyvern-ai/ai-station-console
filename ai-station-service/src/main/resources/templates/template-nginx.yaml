@@ -1,0 +1,165 @@
+﻿templateKey: nginx
+name: Nginx 反向代理
+category: gateway
+description: |
+  Nginx HTTP 反向代理，通过 ConfigMap 动态配置转发规则。
+  适用于将外部流量转发到集群内服务，或作为简单的 API 网关使用。
+  对外端口：NodePort {{ nodePort }}；HTTP 集群内访问：{{ instanceName }}.{{ namespace }}.svc.cluster.local:80
+icon: /icons/nginx.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - upstreamUrl
+    - nodePort
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 镜像
+      default: nginx:1.27-alpine
+    replicas:
+      type: integer
+      title: 副本数
+      default: 1
+      minimum: 1
+    upstreamUrl:
+      type: string
+      title: 上游服务地址
+      description: "示例: http://my-service.platform.svc.cluster.local:8080"
+    nodePort:
+      type: integer
+      title: 外部访问端口（NodePort）
+      default: 30080
+      minimum: 30000
+      maximum: 32767
+      description: 对外暴露的 NodePort 端口，取值范围 30000-32767
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "200m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "128Mi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: {{ instanceName }}-config
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  data:
+    nginx.conf: |
+      worker_processes auto;
+      events { worker_connections 1024; }
+      http {
+        include       mime.types;
+        default_type  application/octet-stream;
+        sendfile      on;
+        keepalive_timeout 65;
+        server {
+          listen 80;
+          server_name _;
+          location / {
+            proxy_pass {{ upstreamUrl }};
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_connect_timeout 60s;
+            proxy_read_timeout 60s;
+          }
+        }
+      }
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 80
+        targetPort: 80
+        nodePort: {{ nodePort }}
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ replicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: nginx
+            image: {{ image }}
+            ports:
+              - name: http
+                containerPort: 80
+            resources:
+              requests:
+                cpu: 50m
+                memory: 64Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            volumeMounts:
+              - name: config
+                mountPath: /etc/nginx/nginx.conf
+                subPath: nginx.conf
+        volumes:
+          - name: config
+            configMap:
+              name: {{ instanceName }}-config

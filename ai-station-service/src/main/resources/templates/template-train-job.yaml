@@ -1,0 +1,131 @@
+﻿templateKey: train-job
+name: 模型训练作业（GPU）
+category: ai-job
+description: |
+  专用于 AI 模型训练的批处理任务模板，运行为 Kubernetes Job。
+  支持 GPU 资源调度（nvidia.com/gpu），训练数据持久化存储在 /data 下。
+  训练运行在单个 Pod 中，失败时按 backoffLimit 配置自动重试。
+icon: /icons/job.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Job
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - command
+    - gpuCount
+    - storageSize
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 训练框架镜像
+      description: "示例: pytorch/pytorch:2.2.0-cuda12.1-cudnn8-runtime"
+    command:
+      type: string
+      title: 训练命令
+      description: "示例: python /workspace/train.py --epochs 100"
+    gpuCount:
+      type: integer
+      title: GPU 数量
+      default: 1
+      minimum: 1
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "4000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "8Gi"
+    storageSize:
+      type: string
+      title: 数据存储大小
+      default: 20Gi
+      description: 申请 PVC 挂载到 /data，根据训练数据集大小按需填写
+    backoffLimit:
+      type: integer
+      title: 最大重试次数
+      default: 0
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: {{ instanceName }}-data
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    accessModes: ["ReadWriteOnce"]
+    resources:
+      requests:
+        storage: {{ storageSize }}
+  ---
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    backoffLimit: {{ backoffLimit }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        restartPolicy: OnFailure
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: trainer
+            image: {{ image }}
+            command:
+              - sh
+              - -c
+              - "{{ command }}"
+            resources:
+              requests:
+                cpu: 500m
+                memory: 1Gi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+                nvidia.com/gpu: {{ gpuCount }}
+            volumeMounts:
+              - name: data
+                mountPath: /data
+        volumes:
+          - name: data
+            persistentVolumeClaim:
+              claimName: {{ instanceName }}-data

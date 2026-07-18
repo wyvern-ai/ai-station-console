@@ -1,0 +1,43 @@
+# ============================================================
+# SQLite Profile
+# 适用场景：本地快速启动，无需外部数据库，单 JAR 直接运行
+# 激活方式：application.yml 中 spring.profiles.active=sqlite
+#           或环境变量 SPRING_PROFILES_ACTIVE=sqlite
+# 数据文件默认路径：./ai-station.db（与 JAR 同目录，可通过 SQLITE_PATH 覆盖）
+# ============================================================
+
+spring:
+  datasource:
+    type: com.alibaba.druid.pool.DruidDataSource
+    driver-class-name: org.sqlite.JDBC
+    url: jdbc:sqlite:${SQLITE_PATH:./ai-station.db}
+    # SQLite 不需要用户名/密码
+    username:
+    password:
+    druid:
+      # SQLite 文件锁不支持高并发写，连接池保持较小
+      initialSize: 1
+      minIdle: 1
+      maxActive: 10
+      maxWait: 60000
+      timeBetweenEvictionRunsMillis: 60000
+      minEvictableIdleTimeMillis: 300000
+      maxEvictableIdleTimeMillis: 900000
+      validationQuery: SELECT 1
+      testWhileIdle: true
+      testOnBorrow: false
+      testOnReturn: false
+      webStatFilter:
+        enabled: true
+      statViewServlet:
+        enabled: true
+        allow: ${DRUID_ALLOW:127.0.0.1}
+        url-pattern: /druid/*
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration/sqlite
+    baseline-version: 0
+    validate-on-migrate: true
+    clean-disabled: true

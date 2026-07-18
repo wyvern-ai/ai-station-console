@@ -1,0 +1,166 @@
+templateKey: demo-mcp-server
+name: Demo MCP Server
+category: app-service
+templateType: business
+description: |
+  MCP (Model Context Protocol) Server 示例，基于 Spring Boot + spring-ai-mcp-server 实现，
+  通过 SSE (Server-Sent Events) 端点对外暴露工具（Tools）给 AI Agent / LLM 调用。
+  服务自身设置了 context-path: /{{ instanceName }}，网关使用 Prefix 路由（不做 rewrite），
+  保证 MCP 协议内部的相对路径（如 /{{ instanceName }}/mcp/message）能正确路由。
+  这种路由方式适用于 SSE、WebSocket 等协议内部会引用路径的场景。
+  经网关访问 SSE 端点：http://<网关地址>/{{ instanceName }}/sse
+icon: /icons/service.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: Deployment
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      description: 小写字母开头，只含字母数字与连字符，最长 50 位；同时作为服务的 context-path
+      default: "demo-mcp-server"
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 容器镜像
+      description: "构建完成后从镜像仓库复制 tag，例如：registry.example.com:30500/demo/demo-mcp-server:latest"
+    replicas:
+      type: integer
+      title: 副本数
+      default: 1
+      minimum: 1
+      maximum: 10
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      description: "例如：500m = 0.5核，1000m = 1核"
+      default: "500m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      description: "例如：512Mi、1Gi"
+      default: "512Mi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    replicas: {{ replicas }}
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+          instance: {{ instanceName }}
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: app
+            image: {{ image }}
+            ports:
+              - name: http
+                containerPort: 8000
+                protocol: TCP
+            env:
+              - name: SERVER_SERVLET_CONTEXT_PATH
+                value: "/{{ instanceName }}"
+            readinessProbe:
+              httpGet:
+                path: /{{ instanceName }}/actuator/health
+                port: 8000
+              initialDelaySeconds: 15
+              periodSeconds: 10
+              failureThreshold: 6
+            livenessProbe:
+              httpGet:
+                path: /{{ instanceName }}/actuator/health
+                port: 8000
+              initialDelaySeconds: 25
+              periodSeconds: 20
+              failureThreshold: 5
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: ClusterIP
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: http
+        port: 8000
+        targetPort: 8000
+        protocol: TCP
+  ---
+  apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: {{ instanceName }}-ingress
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+    annotations:
+      nginx.ingress.kubernetes.io/proxy-body-size: "0"
+      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  spec:
+    ingressClassName: higress
+    rules:
+      - http:
+          paths:
+            - path: /{{ instanceName }}
+              pathType: Prefix
+              backend:
+                service:
+                  name: {{ instanceName }}
+                  port:
+                    number: 8000

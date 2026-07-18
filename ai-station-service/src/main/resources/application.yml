@@ -1,0 +1,96 @@
+server:
+  port: 8000
+
+spring:
+  application:
+    name: ai-station-console
+  config:
+    # 容器化部署时使用（Linux 环境）
+    # additional-location: ${CONFIG_PATH:file:/etc/config/config.yaml}
+    # Windows 本地开发调试时使用
+    additional-location: ${CONFIG_PATH:classpath:config-dev.yaml}
+  profiles:
+    # 本地切换：直接改这一行即可（postgres / sqlite）
+    # 部署时可用环境变量 SPRING_PROFILES_ACTIVE=postgres 覆盖
+    active: postgres
+
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 200MB
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    display-request-duration: true
+
+mybatis-plus:
+  mapper-locations: classpath*:com/wyvern/station/infrastructure/dao/mapper/xml/*.xml
+  typeAliasesPackage: com.wyvern.station.infrastructure.dao.entity
+  global-config:
+    db-config:
+      id-type: AUTO
+      table-underline: true
+      logic-delete-value: 0
+      logic-not-delete-value: 1
+  configuration:
+    map-underscore-to-camel-case: true
+    cache-enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+k8s:
+  # Kubernetes 多集群配置统一存放在 k8s_cluster 表中（V24 迁移），
+  # 启动时由 K8sClientHolder 读取 active=1 的行自动建立连接。
+  # 这里仅保留调度相关的运行参数。
+  # 状态同步调度间隔（毫秒，默认 30000 = 30 秒）
+  sync-interval-ms: ${K8S_SYNC_INTERVAL_MS:30000}
+
+# 镜像构建（Kaniko）：运行时参数内置，可按环境覆盖
+image-build:
+  kaniko-executor-image: ${IMAGE_BUILD_KANIKO_IMAGE:gcr.io/kaniko-project/executor:v1.23.2}
+  git-init-image: ${IMAGE_BUILD_GIT_INIT_IMAGE:alpine/git:v2.43.0}
+  zip-init-image: ${IMAGE_BUILD_ZIP_INIT_IMAGE:alpine:3.19}
+  max-concurrent-jobs: ${IMAGE_BUILD_MAX_CONCURRENT:5}
+  upload-dir: ${IMAGE_BUILD_UPLOAD_DIR:data/image-build-uploads}
+  # 集群内 Pod 访问控制台下载 ZIP 上下文（Docker Desktop 可用 host.docker.internal）
+  context-download-base-url: ${IMAGE_BUILD_CONTEXT_BASE_URL:http://host.docker.internal:8000}
+  kaniko-cpu-limit: ${IMAGE_BUILD_KANIKO_CPU:2}
+  kaniko-memory-limit: ${IMAGE_BUILD_KANIKO_MEMORY:2Gi}
+  sync-interval-ms: ${IMAGE_BUILD_SYNC_INTERVAL_MS:15000}
+  # kaniko 拉取基础镜像时使用的镜像加速（国内环境）
+  registry-mirrors:
+    - dockerhub.icu
+    - docker.m.daocloud.io
+    - hub-mirror.c.163.com
+
+alert:
+  # 告警规则评估间隔（毫秒，默认 60000 = 60 秒）
+  eval-interval-ms: ${ALERT_EVAL_INTERVAL_MS:60000}
+
+security:
+  # 鉴权总开关
+  # false → 默认：直连 JAR / 本地调试免 X-User-Id（使用 dev-user-id）
+  # true  → 生产请设置环境变量 AUTH_ENABLED=true，强制网关注入 X-User-Id
+  auth-enabled: ${AUTH_ENABLED:false}
+  # 鉴权关闭时使用的默认用户 ID（仅在 auth-enabled=false 时生效）
+  dev-user-id: ${DEV_USER_ID:dev-user}
+  # 鉴权关闭时使用的默认用户显示名（仅在 auth-enabled=false 时生效）
+  dev-user-name: ${DEV_USER_NAME:开发者}
+
+station:
+  # 应用模板相关配置
+  template:
+    # 内置模板目录（classpath 下的相对路径）
+    classpath-dir: templates
+    # 每次从磁盘重新加载（生产环境设 false 走缓存）
+    reload-on-access: ${TEMPLATE_RELOAD:false}

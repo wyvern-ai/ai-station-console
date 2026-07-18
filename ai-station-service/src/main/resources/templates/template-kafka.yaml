@@ -1,0 +1,203 @@
+﻿templateKey: kafka
+name: Kafka 消息队列
+category: middleware
+description: |
+  Apache Kafka 消息队列，使用 KRaft 模式（无需 ZooKeeper）。
+  部署时会自动创建一个 Secret（{{ instanceName }}-credentials），包含 BROKERS 与 BOOTSTRAP_SERVERS 字段，值为 {{ instanceName }}.{{ namespace }}.svc.cluster.local:9092。
+  同时暴露 NodePort {{ externalNodePort }} 以供集群外部通过 IP 访问。
+icon: /icons/kafka.svg
+version: "1.0.0"
+
+metadata:
+  resourceType: StatefulSet
+
+schema:
+  type: object
+  required:
+    - instanceName
+    - image
+    - storageSize
+    - externalNodePort
+  properties:
+    instanceName:
+      type: string
+      title: 实例名
+      pattern: "^[a-z][a-z0-9-]{0,49}$"
+    image:
+      type: string
+      title: 镜像
+      default: bitnami/kafka:3.7
+    storageSize:
+      type: string
+      title: 存储大小
+      default: 10Gi
+    externalNodePort:
+      type: integer
+      title: 外部访问端口（NodePort）
+      default: 30094
+      minimum: 30000
+      maximum: 32767
+      description: 集群外部的客户端通过此 NodePort 连接 Kafka，请选择空闲 NodePort 端口。
+    kafkaClusterId:
+      type: string
+      title: KRaft Cluster ID（可选）
+      description: |
+        重建 Bitnami Kafka 时如有已存在的 PVC，需提供相同
+        的 ID，否则可留空，系统会用 kafka-storage random-uuid 自动生成。
+    cpuLimit:
+      type: string
+      title: CPU 限制
+      default: "1000m"
+    memoryLimit:
+      type: string
+      title: 内存限制
+      default: "2Gi"
+    nodeName:
+      type: string
+      title: 节点名称（可选）
+    remark:
+      type: string
+      title: 备注
+
+manifests: |
+  ---
+  apiVersion: v1
+  kind: Secret
+  metadata:
+    name: {{ instanceName }}-credentials
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  stringData:
+    BROKERS: "{{ instanceName }}.{{ namespace }}.svc.cluster.local:9092"
+    BOOTSTRAP_SERVERS: "{{ instanceName }}.{{ namespace }}.svc.cluster.local:9092"
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    clusterIP: None
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: kafka
+        port: 9092
+        targetPort: 9092
+      - name: kafka-controller
+        port: 9093
+        targetPort: 9093
+  ---
+  apiVersion: v1
+  kind: Service
+  metadata:
+    name: {{ instanceName }}-external
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    type: NodePort
+    selector:
+      app: {{ instanceName }}
+    ports:
+      - name: kafka-external
+        port: 9094
+        targetPort: 9094
+        nodePort: {{ externalNodePort }}
+  ---
+  apiVersion: apps/v1
+  kind: StatefulSet
+  metadata:
+    name: {{ instanceName }}
+    namespace: {{ namespace }}
+    labels:
+      app: {{ instanceName }}
+      managed-by: ai-station
+      instance: {{ instanceName }}
+  spec:
+    serviceName: {{ instanceName }}
+    replicas: 1
+    selector:
+      matchLabels:
+        app: {{ instanceName }}
+    template:
+      metadata:
+        labels:
+          app: {{ instanceName }}
+          managed-by: ai-station
+      spec:
+        {{#if nodeName}}
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: kubernetes.io/hostname
+                      operator: In
+                      values:
+                        - {{ nodeName }}
+        {{/if}}
+        containers:
+          - name: kafka
+            image: {{ image }}
+            ports:
+              - name: kafka
+                containerPort: 9092
+              - name: controller
+                containerPort: 9093
+              - name: external
+                containerPort: 9094
+            env:
+              - name: KAFKA_CFG_NODE_ID
+                value: "0"
+              - name: KAFKA_CFG_PROCESS_ROLES
+                value: "broker,controller"
+              - name: KAFKA_CFG_CONTROLLER_QUORUM_VOTERS
+                value: "0@{{ instanceName }}-0.{{ instanceName }}.{{ namespace }}.svc.cluster.local:9093"
+              - name: KAFKA_CFG_LISTENERS
+                value: "PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094"
+              - name: KAFKA_CFG_ADVERTISED_LISTENERS
+                value: "PLAINTEXT://{{ instanceName }}-0.{{ instanceName }}.{{ namespace }}.svc.cluster.local:9092,EXTERNAL://$(NODE_IP):{{ externalNodePort }}"
+              - name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP
+                value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT"
+              - name: KAFKA_CFG_CONTROLLER_LISTENER_NAMES
+                value: "CONTROLLER"
+              - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+                value: "true"
+              - name: KAFKA_KRAFT_CLUSTER_ID
+                value: "{{ kafkaClusterId }}"
+              - name: NODE_IP
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.hostIP
+            resources:
+              requests:
+                cpu: 200m
+                memory: 512Mi
+              limits:
+                cpu: {{ cpuLimit }}
+                memory: {{ memoryLimit }}
+            volumeMounts:
+              - name: data
+                mountPath: /bitnami/kafka
+    volumeClaimTemplates:
+      - metadata:
+          name: data
+          labels:
+            app: {{ instanceName }}
+            managed-by: ai-station
+            instance: {{ instanceName }}
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: {{ storageSize }}

@@ -1,0 +1,50 @@
+services:
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: ai-station-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_station}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_station}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_station_pass}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai-station:
+    build: .
+    container_name: ai-station-console
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # 数据库连接（覆盖 application.yml 中的占位符）
+      artifact_instances.postgresql.host: postgres
+      artifact_instances.postgresql.port: 5432
+      artifact_instances.postgresql.database: ${POSTGRES_DB:-ai_station}
+      artifact_instances.postgresql.user: ${POSTGRES_USER:-ai_station}
+      artifact_instances.postgresql.password: ${POSTGRES_PASSWORD:-ai_station_pass}
+      # K8s 多集群配置通过「集群管理」页面添加；容器启动时无须注入任何 K8s 环境变量
+      # 鉴权开关（本地部署保持 false；对外暴露时改为 true 并在网关注入 X-User-Id）
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      # JVM 编码
+      JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/actuator/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  postgres_data:

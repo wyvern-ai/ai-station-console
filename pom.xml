@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.wyvern</groupId>
+    <artifactId>ai-station-console</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+    <name>ai-station-console</name>
+    <description>AI Station Console — lightweight k3s management platform (parent)</description>
+
+    <modules>
+        <module>ai-station-service</module>
+    </modules>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <java.version>17</java.version>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <spring-boot.version>3.3.11</spring-boot.version>
+        <lombok.version>1.18.30</lombok.version>
+        <mapstruct.version>1.5.5.Final</mapstruct.version>
+        <mybatis-plus.version>3.5.7</mybatis-plus.version>
+        <pagehelper.version>2.1.0</pagehelper.version>
+        <swagger3.version>2.6.0</swagger3.version>
+        <druid.version>1.2.21</druid.version>
+        <fabric8.version>7.3.1</fabric8.version>
+        <bouncycastle.version>1.78.1</bouncycastle.version>
+        <flyway.version>10.15.0</flyway.version>
+        <spring-cloud.version>2023.0.5</spring-cloud.version>
+        <frontend-maven-plugin.version>1.15.0</frontend-maven-plugin.version>
+        <node.version>v20.11.0</node.version>
+        <npm.version>10.2.4</npm.version>
+        <!-- JGit（核心与 SSH 扩展须同版本） -->
+        <jgit.version>6.10.0.202406032230-r</jgit.version>
+        <!-- JSch 现代 fork（mwiede），支持 Ed25519/ECDSA 及 OpenSSH 新格式私钥 -->
+        <jsch.version>0.2.21</jsch.version>
+        <!-- 构建插件 -->
+        <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
+        <maven-checkstyle-plugin.version>3.3.1</maven-checkstyle-plugin.version>
+        <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- Fabric8 BOM：统一管控所有 kubernetes-model-* 子模块版本 -->
+            <dependency>
+                <groupId>io.fabric8</groupId>
+                <artifactId>kubernetes-client-bom</artifactId>
+                <version>${fabric8.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- Spring Cloud BOM：管控 bootstrap 等组件版本 -->
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!--
+                JSQLParser 版本钉定规则：
+                - pagehelper 6.1.0 与 mybatis-plus 3.5.7+ 均要求 jsqlparser 4.7。
+                - jsqlparser 4.7 移除了旧接口 SelectBody；MP 3.5.7 已将内部实现
+                  由 SelectBody 切换为 Select，与 4.7 完全对齐。
+                - 若将来升级 pagehelper 或 MP 时出现 VerifyError / NoClassDefFoundError，
+                  应优先对齐 MP 官方 Release Notes 中指定的 jsqlparser 版本，
+                  勿单独盲升 jsqlparser。
+            -->
+            <dependency>
+                <groupId>com.github.jsqlparser</groupId>
+                <artifactId>jsqlparser</artifactId>
+                <version>4.7</version>
+            </dependency>
+            <!-- BouncyCastle：Fabric8 解析 EC 私钥（K3s 默认使用 EC 证书）的必要依赖 -->
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcpkix-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.bouncycastle</groupId>
+                <artifactId>bcprov-jdk18on</artifactId>
+                <version>${bouncycastle.version}</version>
+            </dependency>
+            <!-- JGit：镜像构建 Git ls-remote / SSH -->
+            <dependency>
+                <groupId>org.eclipse.jgit</groupId>
+                <artifactId>org.eclipse.jgit</artifactId>
+                <version>${jgit.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jgit</groupId>
+                <artifactId>org.eclipse.jgit.ssh.jsch</artifactId>
+                <version>${jgit.version}</version>
+                <!--
+                    排除老版 com.jcraft:jsch（0.1.55），统一使用 com.github.mwiede:jsch。
+                    mwiede 是官方 jsch 的 drop-in fork（包名 com.jcraft.jsch.* 完全兼容），
+                    支持 Ed25519/ECDSA/OpenSSH 新格式私钥。两者同时存在会因 classpath
+                    加载顺序导致老版本覆盖新版本，引发 SSH 终端功能回退。
+                -->
+                <exclusions>
+                    <exclusion>
+                        <groupId>com.jcraft</groupId>
+                        <artifactId>jsch</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <!-- JSch 现代 fork：SSH 主机终端（WebSocket + ChannelShell） -->
+            <dependency>
+                <groupId>com.github.mwiede</groupId>
+                <artifactId>jsch</artifactId>
+                <version>${jsch.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+</project>

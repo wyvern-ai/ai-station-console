@@ -1,0 +1,67 @@
+# Build outputs
+target/
+**/target/
+dist/
+**/dist/
+*.jar
+*.war
+*.class
+!**/src/main/resources/**/*.jar
+
+# Frontend / Node
+node_modules/
+**/node_modules/
+.node/
+**/.node/
+ai-station-frontend/.node/
+ai-station-service/src/main/resources/static/assets/
+ai-station-service/src/main/resources/static/index.html
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+*.kubeconfig
+kubeconfig
+**/credentials.json
+
+# Local data / uploads
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE / editor
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.project
+.classpath
+.settings/
+.cursor/
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temp
+*.log
+logs/
+tmp/
+temp/
+.cache/
+
+# Maven / Java
+.mvn/wrapper/maven-wrapper.jar
+hs_err_pid*
+replay_pid*

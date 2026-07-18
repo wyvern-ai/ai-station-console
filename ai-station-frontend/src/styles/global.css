@@ -1,0 +1,4 @@
+/* 阻止 Arco Design 弹窗内容的滚动穿透（CSS 辅助，主力逻辑在 main.ts 的 wheel 事件拦截） */
+.arco-select-dropdown-list-wrapper {
+  overscroll-behavior: contain;
+}
