@@ -1,6 +1,7 @@
 # AI Station Console
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/wyvern-ai/ai-station-console/actions/workflows/ci.yml/badge.svg)](https://github.com/wyvern-ai/ai-station-console/actions/workflows/ci.yml)
 
 轻量级 **k3s 管理控制台**：Spring Boot 后端 + Vue 3（Vite）前端。适合离线 / 局域网一体机场景，可将前端静态资源构建进后端 JAR，由同一进程提供 Web UI 与 API。
 
@@ -13,6 +14,23 @@
 - 监控与告警、审计日志
 - Git / SSH / Harbor 凭据与基于 Kaniko 的镜像构建流水线
 - 单 JAR 或 Docker Compose 一键启动
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/market.png" alt="应用市场" width="100%" />
+</p>
+<p align="center"><sub>应用市场</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/templates.png" alt="模板管理" width="100%" />
+</p>
+<p align="center"><sub>模板管理</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/monitor.png" alt="监控看板" width="100%" />
+</p>
+<p align="center"><sub>监控看板</sub></p>
 
 ## Quick start
 
@@ -70,7 +88,7 @@ cd ai-station-frontend && npm install && npm run dev
 
 ## 将前端打入 JAR（说明）
 
-1. **构建输出位置**：前端 `vite.config.ts` 将 `build.outDir` 指向 `ai-station-service/src/main/resources/static`。
+1. **构建输出位置**：前端 `vite.config.ts` 将 `build.outDir` 指向 `ai-station-service/target/classes/static`（由 Maven 打包进 JAR）。
 2. **Maven 集成**：`ai-station-service/pom.xml` 使用 [frontend-maven-plugin](https://github.com/eirslett/frontend-maven-plugin)，在 `generate-resources` 阶段安装 Node/npm、`npm install`、`npm run build`。
 3. **打包**：`mvn package` 将静态资源打进可执行 JAR；运行时与 `/api/**` 同端口提供服务。
 
