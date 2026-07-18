@@ -26,7 +26,7 @@ Docker Compose (Postgres + app): see `DEPLOY.md` and `.env.example`.
 
 ## Pull requests
 
-1. Fork and create a feature branch from `main` (direct pushes to `main` are blocked).
+1. Fork and create a branch from `main` named `feature/<short-name>` (direct pushes to `main` are blocked).
 2. Keep changes focused; match existing code style and package layout (`adapter` / `app` / `infrastructure` / `common`).
 3. Add or update tests when changing API behavior.
 4. Do not commit secrets, `.env`, kubeconfigs, or build artifacts (`target/`, `node_modules/`).

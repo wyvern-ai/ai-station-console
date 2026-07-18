@@ -25,7 +25,7 @@ console
 
 ## 2. 合并本分支后创建 Release
 
-先合并分支 `chore/oss-github-tooling` 到 `main`（PR 或你有 bypass 时直接合并）。
+先合并分支 `feature/oss-github-tooling` 到 `main`（PR 或你有 bypass 时直接合并）。
 
 然后打开：https://github.com/wyvern-ai/ai-station-console/releases/new  
 
