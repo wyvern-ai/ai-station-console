@@ -28,7 +28,7 @@
         <swagger3.version>2.6.0</swagger3.version>
         <druid.version>1.2.21</druid.version>
         <fabric8.version>7.3.1</fabric8.version>
-        <bouncycastle.version>1.78.1</bouncycastle.version>
+        <bouncycastle.version>1.85</bouncycastle.version>
         <flyway.version>10.15.0</flyway.version>
         <spring-cloud.version>2023.0.5</spring-cloud.version>
         <frontend-maven-plugin.version>1.15.0</frontend-maven-plugin.version>
