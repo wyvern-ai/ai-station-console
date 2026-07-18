@@ -1,8 +1,9 @@
 # Screenshots
 
-Images referenced from the root `README.md`.
+Real UI captures referenced from the root `README.md`:
 
-If you have a running instance, feel free to replace these with real captures (same filenames) via pull request:
-
-- `market.png` — application market / templates
-- `monitor.png` — monitoring dashboard
+| File | Page |
+|------|------|
+| `market.png` | 应用市场 |
+| `templates.png` | 模板管理 |
+| `monitor.png` | 监控看板 |

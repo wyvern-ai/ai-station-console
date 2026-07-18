@@ -18,11 +18,19 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/market.png" alt="应用市场" width="48%" />
-  <img src="docs/screenshots/monitor.png" alt="监控大盘" width="48%" />
+  <img src="docs/screenshots/market.png" alt="应用市场" width="100%" />
 </p>
+<p align="center"><sub>应用市场</sub></p>
 
-<p align="center"><sub>界面示意；欢迎用真实运行截图替换 <code>docs/screenshots/</code> 下同名文件。</sub></p>
+<p align="center">
+  <img src="docs/screenshots/templates.png" alt="模板管理" width="100%" />
+</p>
+<p align="center"><sub>模板管理</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/monitor.png" alt="监控看板" width="100%" />
+</p>
+<p align="center"><sub>监控看板</sub></p>
 
 ## Quick start
 
